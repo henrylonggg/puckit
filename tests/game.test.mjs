@@ -28,7 +28,13 @@ function database(){
   });
   return{prepare,async batch(statements){db.exec('BEGIN');try{const r=[];for(const s of statements)r.push(await s.run());db.exec('COMMIT');return r}catch(e){db.exec('ROLLBACK');throw e}},close:()=>db.close()};
 }
-function service(){const env={DB:database(),BUCKET:{put:async()=>{},get:async()=>null},LOCAL_DEVELOPMENT:'true',ASSETS:{fetch:async()=>new Response('not found',{status:404})}};let cookie='';return{env,async call(path,data,extra={}){const r=await worker.fetch(new Request('http://localhost:3051'+path,{...(data===undefined?{}:{method:'POST',body:JSON.stringify(data),headers:{'Content-Type':'application/json','Cookie':cookie,...extra}}),...(data===undefined?{headers:{Cookie:cookie,...extra}}:{})}),env,{});if(r.headers.get('Set-Cookie'))cookie=r.headers.get('Set-Cookie').split(';')[0];return{status:r.status,body:await r.json()}},cookie:()=>cookie};}
+function client(env){const jar={};const cookieHeader=()=>Object.entries(jar).map(([k,v])=>`${k}=${v}`).join('; ');return{env,async call(path,data,extra={}){const r=await worker.fetch(new Request('http://localhost:3051'+path,{...(data===undefined?{}:{method:'POST',body:JSON.stringify(data),headers:{'Content-Type':'application/json','Cookie':cookieHeader(),...extra}}),...(data===undefined?{headers:{Cookie:cookieHeader(),...extra}}:{})}),env,{});const set=typeof r.headers.getSetCookie==='function'?r.headers.getSetCookie():(r.headers.get('Set-Cookie')?[r.headers.get('Set-Cookie')]:[]);for(const c of set){const [kv]=c.split(';');const i=kv.indexOf('=');jar[kv.slice(0,i)]=kv.slice(i+1);}return{status:r.status,body:await r.json()}},cookie:()=>cookieHeader(),clearCookie(name){delete jar[name];}};}
+function environment(){return{DB:database(),BUCKET:{put:async()=>{},get:async()=>null},LOCAL_DEVELOPMENT:'true',ASSETS:{fetch:async()=>new Response('not found',{status:404})}};}
+// One player, one isolated backend — most tests only need one browser talking to its own fresh database.
+function service(){return client(environment());}
+// A second (or third) browser sharing the SAME backend as an existing client — for
+// friends, accounts and head-to-head, where two real devices talk to one database.
+function peer(existing){return client(existing.env);}
 
 test('New York reset follows DST rather than device midnight',()=>{
   assert.equal(etDate(Date.parse('2026-10-17T03:59:59Z')),'2026-10-16');
@@ -102,4 +108,62 @@ test('SSR SEO exposes an expandable guide, correct canonical and no crawler-spec
 });
 test('public docs GET and HEAD are readable UTF-8 and not SPA HTML',async()=>{
   const s=service();for(const path of Object.keys(documents()))for(const method of ['GET','HEAD']){const r=await worker.fetch(new Request('http://localhost:3051'+path,{method}),s.env,{});assert.equal(r.status,200);assert.match(r.headers.get('Content-Type'),/text\/plain; charset=utf-8/);const body=await r.text();if(method==='HEAD')assert.equal(body,'');else{assert.ok(body.startsWith('# '+SITE.name));assert.ok(!body.includes('<!doctype html>'));}}s.env.DB.close();
+});
+test('usertags are unique, claimed once per browser and recoverable on a fresh device',async()=>{
+  const s=service();
+  const claim=await s.call('/api/account/claim',{usertag:'PuckStar'});
+  assert.equal(claim.status,200);assert.equal(claim.body.usertag,'PuckStar');assert.match(claim.body.recoveryCode,/^[A-Z0-9]{5}-[A-Z0-9]{5}$/);
+  const dupe=await s.call('/api/account/claim',{usertag:'puckstar'});assert.equal(dupe.status,409);
+  const again=await s.call('/api/account/claim',{usertag:'SecondTag'});assert.equal(again.status,409);
+  const me=await s.call('/api/account/me');assert.equal(me.body.user.usertag,'PuckStar');
+  const fresh=peer(s);
+  const badCode=await fresh.call('/api/account/recover',{usertag:'PuckStar',recoveryCode:'WRONG-CODE1'});assert.equal(badCode.status,403);
+  const recovered=await fresh.call('/api/account/recover',{usertag:'puckstar',recoveryCode:claim.body.recoveryCode});
+  assert.equal(recovered.status,200);assert.equal(recovered.body.usertag,'PuckStar');
+  assert.equal((await fresh.call('/api/account/me')).body.user.usertag,'PuckStar');
+  s.env.DB.close();
+});
+test('friend requests need a claimed usertag, cannot target yourself and settle into accepted',async()=>{
+  const a=service(),b=peer(a);
+  await a.call('/api/account/claim',{usertag:'Alice'});await b.call('/api/account/claim',{usertag:'Bob'});
+  assert.equal((await a.call('/api/friends/add',{usertag:'alice'})).status,400);
+  assert.equal((await a.call('/api/friends/add',{usertag:'nobody'})).status,404);
+  const req=await a.call('/api/friends/add',{usertag:'Bob'});assert.equal(req.body.status,'requested');
+  assert.equal((await a.call('/api/friends/add',{usertag:'Bob'})).status,409);
+  assert.equal((await a.call('/api/friends/stats',{},{})&&await a.call('/api/friends/stats?usertag=Bob')).status,403);
+  const accept=await b.call('/api/friends/accept',{usertag:'Alice'});assert.equal(accept.status,200);
+  assert.deepEqual((await a.call('/api/friends/list')).body.friends.map(f=>[f.usertag,f.status]),[['Bob','accepted']]);
+  assert.deepEqual((await b.call('/api/friends/list')).body.friends.map(f=>[f.usertag,f.status]),[['Alice','accepted']]);
+  const stats=await a.call('/api/friends/stats?usertag=Bob');assert.equal(stats.status,200);assert.equal(stats.body.usertag,'Bob');assert.equal(stats.body.stats.games,0);
+  a.env.DB.close();
+});
+test('head-to-head: same seven daily prompts in a different order per player, 3-minute clock, separate stats',async()=>{
+  const a=service(),b=peer(a);
+  await a.call('/api/account/claim',{usertag:'Home'});await b.call('/api/account/claim',{usertag:'Away'});
+  assert.equal((await b.call('/api/match/create',{})).status,200);
+  const created=await a.call('/api/match/create',{});assert.match(created.body.code,/^[A-Z]{4}$/);
+  const joined=await b.call('/api/match/join',{code:created.body.code});assert.equal(joined.status,200);
+  const third=peer(a);await third.call('/api/account/claim',{usertag:'Extra'});
+  assert.equal((await third.call('/api/match/join',{code:created.body.code})).status,409);
+  await a.call('/api/match/start',{code:created.body.code});await b.call('/api/match/start',{code:created.body.code});
+  const today=sampleForDay(dayNumberFor(etDate()));
+  let aTexts=[],bTexts=[];
+  for(let i=0;i<7;i++){
+    const peek=await a.call('/api/match/prompt?code='+created.body.code);
+    assert.equal(peek.status,200);assert.equal(peek.body.round,i);assert.ok(today.prompts.some(p=>p.text===peek.body.promptText));
+    const ra=await a.call('/api/match/answer',{code:created.body.code,answer:'nobody will match this guess'});
+    assert.equal(ra.body.promptText,peek.body.promptText);
+    aTexts.push(ra.body.promptText);assert.equal(ra.body.score,0);
+    const rb=await b.call('/api/match/answer',{code:created.body.code,answer:'nobody will match this guess'});
+    bTexts.push(rb.body.promptText);
+  }
+  assert.deepEqual([...aTexts].sort(),[...today.prompts.map(p=>p.text)].sort());
+  assert.deepEqual([...bTexts].sort(),[...today.prompts.map(p=>p.text)].sort());
+  assert.notDeepEqual(aTexts,bTexts);
+  const state=await a.call('/api/match/state?code='+created.body.code);
+  assert.equal(state.status,200);
+  const home=state.body.players.find(p=>p.usertag==='Home'),away=state.body.players.find(p=>p.usertag==='Away');
+  assert.equal(home.completed,true);assert.equal(away.completed,true);assert.equal(home.round,7);
+  const overflow=await a.call('/api/match/answer',{code:created.body.code,answer:'late'});assert.equal(overflow.status,409);
+  a.env.DB.close();
 });

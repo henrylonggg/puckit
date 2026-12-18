@@ -79,22 +79,133 @@ function resultText(){let text=shareText(game.dayNumber,game.results);if(!settin
 async function copyResult(button){try{await navigator.clipboard.writeText(resultText());button.textContent='Copied ✓';track('Result Copied',{score:currentScore});setTimeout(()=>button.textContent='Copy result',2200);}catch{button.textContent='Select and copy below';const box=document.createElement('textarea');box.value=resultText();box.readOnly=true;box.style.width='100%';button.parentElement.after(box);box.select();}}
 async function expandReview(button){const i=Number(button.dataset.review),box=button.nextElementSibling,open=button.getAttribute('aria-expanded')==='true';button.setAttribute('aria-expanded',String(!open));button.querySelector('.review-sign').textContent=open?'+':'−';box.hidden=open;if(open)return;if(!review){box.innerHTML='<p class="muted">Loading accepted answers…</p>';try{review=await api('review?run='+encodeURIComponent(game.runId));}catch{box.innerHTML='<p class="muted">Could not load answers. Close and try again.</p>';return;}}if(review.ai){box.innerHTML='<p class="muted">This round was generated and graded live by AI — there\'s no fixed answer list to show.</p>';return;}const answers=review.prompts[i].answers,own=game.results[i].answer;box.innerHTML=`${answers.length>30?'<input class="search-answers" aria-label="Search accepted answers" placeholder="search '+answers.length+' answers…">':''}<ul class="review-list">${answers.map(a=>`<li data-answer="${escape(a.answer.toLowerCase())}" style="color:${TIERS[a.tier].color}"><span>${escape(a.answer)}${a.answer===own?'<b class="you">YOU</b>':''}${a.quip?'<small>'+escape(a.quip)+'</small>':''}</span><span>+${a.score}</span></li>`).join('')}</ul>`;}
 function openLogbook(){const s=historyStats(),sports=sportStats(s.history);$('logbook-content').innerHTML=`<div class="stats-grid"><div><strong>${s.current}</strong><span>Current streak</span></div><div><strong>${s.bestStreak}</strong><span>Best streak</span></div><div><strong>${s.played}</strong><span>Daily games</span></div><div><strong>${s.best}</strong><span>Best daily score</span></div></div><p class="rule">BY SPORT · STRENGTHS & WEAKNESSES</p><ul class="sport-stats">${sports.map(sp=>`<li><span class="sport-name">${escape(sp.sport)}</span><span class="sport-bar"><i style="width:${Math.min(100,sp.average)}%"></i></span><span class="sport-avg">${sp.average} avg<small>${sp.rounds} rounds</small></span></li>`).join('')||'<li>Play a game to see your sport breakdown.</li>'}</ul><ul class="history-list">${Object.values(s.history).sort((a,b)=>b.date.localeCompare(a.date)).slice(0,30).map(r=>`<li><span>${escape(r.date)} <small>${r.mode}</small></span><span>${r.score} pts · ${r.score*10}ft</span></li>`).join('')||'<li>Your next game starts your stat sheet.</li>'}</ul>`;openDialog('logbook-dialog');}
+function sportStatsHtml(sports){return `<ul class="sport-stats">${(sports||[]).map(sp=>`<li><span class="sport-name">${escape(sp.sport)}</span><span class="sport-bar"><i style="width:${Math.min(100,sp.average)}%"></i></span><span class="sport-avg">${sp.average} avg<small>${sp.rounds} rounds</small></span></li>`).join('')||'<li>Play a game to see a sport breakdown.</li>'}</ul>`;}
+let account=null;
+async function refreshAccount(){try{account=(await api('account/me')).user;}catch{account=null;}return account;}
+async function openAccount(){openDialog('account-dialog');await refreshAccount();renderAccount();}
+function renderAccount(){
+  const box=$('account-content');
+  if(!account){
+    box.innerHTML=`<p class="muted">Claim a usertag to add friends, compare stats and play head-to-head. No email needed — just a usertag and a one-time recovery code to sign back in on another device.</p>
+    <form id="claim-form"><label class="sr-only" for="claim-usertag">Usertag</label><input id="claim-usertag" placeholder="pick a usertag (3-20 letters/numbers)" maxlength="20" autocomplete="off"><button type="submit">Claim</button></form>
+    <p id="claim-status" class="error" hidden></p>
+    <p class="rule">ALREADY HAVE ONE?</p>
+    <form id="recover-form"><input id="recover-usertag" placeholder="usertag" maxlength="20" autocomplete="off"><input id="recover-code" placeholder="recovery code" maxlength="11" autocomplete="off"><button type="submit">Sign in</button></form>
+    <p id="recover-status" class="error" hidden></p>`;
+    return;
+  }
+  box.innerHTML=`<p class="eyebrow">SIGNED IN AS</p><h3>@${escape(account.usertag)}</h3>
+   <p class="rule">YOUR STATS BY SPORT</p>${sportStatsHtml(account.stats.sports)}
+   <p class="rule">FRIENDS</p>
+   <form id="friend-form"><input id="friend-usertag" placeholder="add by usertag" maxlength="20" autocomplete="off"><button type="submit">Add</button></form>
+   <p id="friend-status" class="muted" hidden></p>
+   <ul id="friend-list" class="friend-list"><li class="muted">Loading…</li></ul>`;
+  void renderFriends();
+}
+async function renderFriends(){
+  const list=$('friend-list');
+  try{
+    const {friends}=await api('friends/list');
+    list.innerHTML=friends.length?friends.map(f=>`<li><span>@${escape(f.usertag)}</span><span class="friend-actions">${f.status==='incoming'?`<button data-accept-friend="${escape(f.usertag)}">accept</button>`:f.status==='requested'?'<small class="muted">requested</small>':`<button data-view-friend="${escape(f.usertag)}">stats</button>`}</span></li><li class="friend-detail" data-detail-for="${escape(f.usertag)}" hidden></li>`).join(''):'<li class="muted">No friends yet.</li>';
+  }catch(e){list.innerHTML=`<li class="error">${escape(e.message)}</li>`;}
+}
+async function claimUsertag(tag){
+  const status=$('claim-status');status.hidden=true;
+  try{
+    const res=await api('account/claim',{usertag:tag});
+    $('account-content').innerHTML=`<p class="eyebrow">SAVE THIS RECOVERY CODE</p><h3 class="recovery-code">${escape(res.recoveryCode)}</h3><p class="muted">This is the only time it's shown. Write it down — it's how you sign in to @${escape(res.usertag)} on another device. Anyone who has your code can sign in as you, so keep it private.</p><button id="recovery-ack" class="begin-btn">I saved it ↓</button>`;
+    $('recovery-ack').addEventListener('click',async()=>{await refreshAccount();renderAccount();});
+    track('Usertag Claimed');
+  }catch(e){status.textContent=e.message;status.hidden=false;}
+}
+async function recoverAccount(tag,code){
+  const status=$('recover-status');status.hidden=true;
+  try{await api('account/recover',{usertag:tag,recoveryCode:code});await refreshAccount();renderAccount();}
+  catch(e){status.textContent=e.message;status.hidden=false;}
+}
+let h2h=null,h2hClock=null;
+async function openHeadToHead(){openDialog('h2h-dialog');await refreshAccount();renderH2hLobby();}
+function renderH2hLobby(){
+  const box=$('h2h-content');
+  if(!account){box.innerHTML=`<p class="muted">Claim a usertag first to play head-to-head.</p><button class="quiet" id="h2h-to-account">Claim a usertag →</button>`;return;}
+  box.innerHTML=`<button id="h2h-create" class="begin-btn">Create a match</button>
+   <p class="rule">OR JOIN A CODE</p>
+   <form id="h2h-join-form"><input id="h2h-join-code" placeholder="4-letter code" maxlength="4" autocomplete="off" style="text-transform:uppercase"><button type="submit">Join</button></form>
+   <p id="h2h-lobby-status" class="error" hidden></p>`;
+}
+function renderH2hWaiting(code){
+  $('h2h-content').innerHTML=`<p class="eyebrow">MATCH CODE</p><h3 class="recovery-code">${escape(code)}</h3><p class="muted">Share this code with your opponent. Your own 3-minute clock only starts once you hit start — they can join and start whenever they're ready.</p><button id="h2h-begin" class="begin-btn">Start my 3 minutes ▼</button>`;
+  $('h2h-begin').addEventListener('click',()=>void startH2h(code));
+}
+async function startH2h(code){
+  try{await api('match/start',{code});h2h={code,finished:false};await h2hNextPrompt();}
+  catch(e){$('h2h-content').innerHTML=`<p class="error">${escape(e.message)}</p>`;}
+}
+function stopH2hClock(){if(h2hClock){clearInterval(h2hClock);h2hClock=null;}}
+async function h2hNextPrompt(){
+  if(!h2h)return;
+  let state;try{state=await api('match/prompt?code='+encodeURIComponent(h2h.code));}catch(e){$('h2h-content').innerHTML=`<p class="error">${escape(e.message)}</p>`;return;}
+  if(state.completed){h2h.finished=true;stopH2hClock();await showH2hResults();return;}
+  $('h2h-content').innerHTML=`<div class="h2h-timer"><div id="h2h-timebar" class="h2h-timebar"></div></div><p id="h2h-timeleft" class="muted"></p><p class="eyebrow">PROMPT ${state.round+1} OF 7</p><h2>${escape(state.promptText)}</h2><form id="h2h-answer-form" autocomplete="off"><input id="h2h-answer" placeholder="type one answer…" maxlength="256" autocomplete="off" autocapitalize="none" spellcheck="false"><button type="submit">SHOOT</button></form><p id="h2h-feedback" class="muted"></p>`;
+  h2h.deadline=Date.now()+state.timeLeftMs;
+  $('h2h-answer-form').addEventListener('submit',e=>{e.preventDefault();void h2hSubmit();});
+  $('h2h-answer').focus();
+  stopH2hClock();
+  h2hClock=setInterval(()=>{
+    const left=Math.max(0,(h2h?.deadline||0)-Date.now());
+    const bar=$('h2h-timebar'),label=$('h2h-timeleft');
+    if(bar)bar.style.width=Math.max(0,left/180000*100)+'%';
+    if(label)label.textContent=Math.ceil(left/1000)+'s left in your 3 minutes';
+    if(left<=0){stopH2hClock();void h2hSubmit(true);}
+  },200);
+}
+async function h2hSubmit(timeUp=false){
+  if(!h2h||h2h.finished)return;
+  stopH2hClock();
+  const answer=timeUp?'':($('h2h-answer')?.value||'');
+  const feedback=$('h2h-feedback');if(feedback)feedback.textContent='…';
+  try{
+    const result=await api('match/answer',{code:h2h.code,answer});
+    if(result.timeUp){h2h.finished=true;await showH2hResults();return;}
+    if(feedback)feedback.textContent=result.answer?`${result.answer} — +${result.score} (${TIERS[result.tier]?.name||result.tier})`:'no match — 0 points';
+    if(result.completed){h2h.finished=true;await wait(600);await showH2hResults();return;}
+    await wait(500);await h2hNextPrompt();
+  }catch(e){if(feedback)feedback.textContent=e.message;}
+}
+async function showH2hResults(){
+  let state;try{state=await api('match/state?code='+encodeURIComponent(h2h.code));}catch(e){$('h2h-content').innerHTML=`<p class="error">${escape(e.message)}</p>`;return;}
+  const me=state.players.find(p=>p.you),opp=state.players.find(p=>!p.you);
+  $('h2h-content').innerHTML=`<p class="eyebrow">MATCH ${state.players.every(p=>p.completed)?'COMPLETE':'IN PROGRESS'}</p><div class="stats-grid"><div><strong>${me?.score??0}</strong><span>You</span></div><div><strong>${opp?opp.score:'—'}</strong><span>${opp?'@'+escape(opp.usertag):'waiting for opponent'}</span></div></div>${opp&&!opp.completed?`<p class="muted">@${escape(opp.usertag)} is still playing (round ${opp.round}/7). <button class="quiet" id="h2h-refresh">Refresh</button></p>`:''}<button class="quiet" id="h2h-again">Back to head-to-head menu</button>`;
+  $('h2h-refresh')?.addEventListener('click',()=>void showH2hResults());
+  $('h2h-again').addEventListener('click',()=>{h2h=null;renderH2hLobby();});
+  track('Head To Head Completed');
+}
 function openWardrobe(){const best=historyStats().bestStreak;$('buddy-list').innerHTML=buddyOptions.map(b=>`<button data-buddy="${b.id}" aria-pressed="${settings.buddy===b.id}" ${best<b.streak?'disabled':''}><img src="${b.src}" alt=""><span>${b.name}</span><small>${best>=b.streak?'Earned':b.streak+'-day streak'}</small></button>`).join('');openDialog('wardrobe-dialog');}
 async function pauseGame(){if(!game||!['preview','answering'].includes(phase)||paused)return;paused=true;try{dialogPausePending=api('pause',{runId:game.runId,paused:true});setGame(await dialogPausePending);}catch{paused=false;}finally{dialogPausePending=null;}}
 async function resumeGame(){if(document.querySelector('dialog[open]')||$('guide').open||!paused)return;const rid=game.runId;try{if(dialogPausePending)await dialogPausePending;const resumed=await api('pause',{runId:rid,paused:false});if(game.runId===rid)setGame(resumed);paused=false;tick();}catch{$('answer-status').textContent='Could not resume. Reopen the menu and try again.';}}
 function openDialog(id){document.querySelectorAll('dialog[open]').forEach(d=>d.close());$(id).showModal();void pauseGame();}
 function openGuide(){document.querySelectorAll('dialog[open]').forEach(d=>d.close());$('guide').open=true;void pauseGame();track('Guide Opened');}
 function closeGuide(){$('guide').open=false;void resumeGame();}
-function doAction(action){document.querySelectorAll('dialog[open]').forEach(d=>d.close());if(action==='daily'){if(game?.mode==='daily'){if(game.completed)void showResults();else if(game.roundStart===null)showLanding(game.results.at(-1));else showRound();}else void begin(false);}if(action==='practice')void begin(true);if(action==='guide')openGuide();if(action==='settings')openDialog('settings-dialog');if(action==='logbook')openLogbook();}
+function doAction(action){document.querySelectorAll('dialog[open]').forEach(d=>d.close());if(action==='daily'){if(game?.mode==='daily'){if(game.completed)void showResults();else if(game.roundStart===null)showLanding(game.results.at(-1));else showRound();}else void begin(false);}if(action==='practice')void begin(true);if(action==='guide')openGuide();if(action==='settings')openDialog('settings-dialog');if(action==='logbook')openLogbook();if(action==='account')void openAccount();if(action==='headtohead')void openHeadToHead();}
 function tick(){if(game&&['preview','answering'].includes(phase)&&!paused){const remaining=game.roundStart+ROUND_MS-now();if(now()<game.roundStart){const count=Math.max(1,Math.ceil((game.roundStart-now())/1000));$('preview-label').textContent=`descending · the clock starts in ${count}`;$('timer-number').textContent=count;document.documentElement.style.setProperty('--time',1);}else{if(phase==='preview'){setPhase('answering');$('answer').disabled=false;$('preview-label').textContent='';$('answer').focus({preventScroll:true});}$('submit-btn').disabled=busy||!$('answer').value.trim();const seconds=Math.max(0,Math.ceil(remaining/1000));document.body.classList.toggle('timer-hot',remaining<=3050);$('timer-number').textContent=seconds;document.documentElement.style.setProperty('--time',Math.max(0,remaining/ROUND_MS));document.documentElement.style.setProperty('--urgency',seconds<=3&&!scene.reduced?(1-seconds/4)*(.35+Math.sin(Date.now()*.012)*.2):0);if(seconds>0&&seconds<=3&&seconds!==lastTick){sound.event('tick');lastTick=seconds;}if(remaining<=0&&!autoSent&&!busy){autoSent=true;void submit(true);}}}else document.documentElement.style.setProperty('--urgency',0);if($('reset-countdown')&&game){const d=Math.max(0,(game.resetsAt-Date.now())/1000),h=Math.floor(d/3600),m=Math.floor(d%3600/60),s=Math.floor(d%60);$('reset-countdown').textContent=`next dive in ${h}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;}if(game)$('depth').textContent=Math.round(scene.depth).toLocaleString('en-US')+'ft';}
 $('start-btn').addEventListener('click',()=>begin(false));$('practice-btn').addEventListener('click',()=>begin(true));$('menu-btn').addEventListener('click',()=>openDialog('menu-dialog'));$('settings-btn').addEventListener('click',()=>openDialog('settings-dialog'));$('wardrobe-btn').addEventListener('click',openWardrobe);$('logbook-btn').addEventListener('click',openLogbook);$('guide-btn').addEventListener('click',openGuide);$('guide-link').addEventListener('click',openGuide);$('close-guide').addEventListener('click',closeGuide);$('guide').addEventListener('toggle',()=>{$('guide').open?void pauseGame():void resumeGame()});$('next-btn').addEventListener('click',next);
 $('mute-btn').addEventListener('click',async()=>{await sound.init();settings.muted=!settings.muted;write('ok:settings',settings);applySettings();});$('mascot').addEventListener('click',async()=>{await sound.init();sound.event('blub');$('mascot').classList.remove('poked');void $('mascot').offsetWidth;$('mascot').classList.add('poked');setTimeout(()=>$('mascot').classList.remove('poked'),1000)});
 $('answer-form').addEventListener('submit',e=>{e.preventDefault();void submit(false)});$('answer').addEventListener('input',()=>{const r=$('answer').getBoundingClientRect();scene.typeAt(r.left+14+Math.min(11*$('answer').value.length,r.width-28),r.top+5);write('ok:draft:'+game.runId+':'+game.round,$('answer').value);if(correction!==$('answer').value){correction=null;$('answer-status').textContent=''}tick()});
-document.addEventListener('click',e=>{const close=e.target.closest('[data-close]');if(close)close.closest('dialog').close();const action=e.target.closest('[data-action]');if(action)doAction(action.dataset.action);const r=e.target.closest('[data-review]');if(r)void expandReview(r);const copy=e.target.closest('#copy-result');if(copy)void copyResult(copy);if(e.target.closest('#native-share'))navigator.share?.({text:resultText()}).catch(()=>{});const buddy=e.target.closest('[data-buddy]');if(buddy){settings.buddy=buddy.dataset.buddy;write('ok:settings',settings);applySettings();openWardrobe()}const rating=e.target.closest('[data-rating]');if(rating){api('feedback',{kind:'rating',text:rating.dataset.rating}).then(()=>{document.querySelectorAll('[data-rating]').forEach(b=>b.setAttribute('aria-pressed',String(b===rating)));$('rating-status').textContent='Thanks for the feedback.'}).catch(err=>$('rating-status').textContent=err.message)}});
+document.addEventListener('click',e=>{const close=e.target.closest('[data-close]');if(close)close.closest('dialog').close();const action=e.target.closest('[data-action]');if(action)doAction(action.dataset.action);const r=e.target.closest('[data-review]');if(r)void expandReview(r);const copy=e.target.closest('#copy-result');if(copy)void copyResult(copy);if(e.target.closest('#native-share'))navigator.share?.({text:resultText()}).catch(()=>{});const buddy=e.target.closest('[data-buddy]');if(buddy){settings.buddy=buddy.dataset.buddy;write('ok:settings',settings);applySettings();openWardrobe()}const rating=e.target.closest('[data-rating]');if(rating){api('feedback',{kind:'rating',text:rating.dataset.rating}).then(()=>{document.querySelectorAll('[data-rating]').forEach(b=>b.setAttribute('aria-pressed',String(b===rating)));$('rating-status').textContent='Thanks for the feedback.'}).catch(err=>$('rating-status').textContent=err.message)}
+if(e.target.id==='h2h-to-account'){openDialog('account-dialog');void openAccount();}
+if(e.target.id==='h2h-create'){$('h2h-content').innerHTML='<p class="muted">Creating…</p>';api('match/create',{}).then(res=>renderH2hWaiting(res.code)).catch(err=>{$('h2h-content').innerHTML=`<p class="error">${escape(err.message)}</p>`;});}
+const acceptFriend=e.target.closest('[data-accept-friend]');if(acceptFriend){acceptFriend.disabled=true;api('friends/accept',{usertag:acceptFriend.dataset.acceptFriend}).then(()=>renderFriends()).catch(err=>{$('friend-status').textContent=err.message;$('friend-status').hidden=false;});}
+const viewFriend=e.target.closest('[data-view-friend]');if(viewFriend){const detail=document.querySelector(`[data-detail-for="${CSS.escape(viewFriend.dataset.viewFriend)}"]`);if(detail&&!detail.hidden){detail.hidden=true;}else if(detail){detail.hidden=false;detail.innerHTML='<p class="muted">Loading…</p>';api('friends/stats?usertag='+encodeURIComponent(viewFriend.dataset.viewFriend)).then(res=>detail.innerHTML=sportStatsHtml(res.stats.sports)).catch(err=>detail.innerHTML=`<p class="error">${escape(err.message)}</p>`);}}
+});
 document.addEventListener('change',e=>{if(e.target.matches('[data-setting]')){settings[e.target.dataset.setting]=e.target.checked;write('ok:settings',settings);applySettings()}});
 document.addEventListener('input',e=>{if(e.target.matches('.search-answers')){const text=e.target.value.toLowerCase();e.target.nextElementSibling.querySelectorAll('li').forEach(li=>li.hidden=!li.dataset.answer.includes(text));}});
-document.addEventListener('submit',e=>{if(e.target.id==='suggestion-form'){e.preventDefault();const button=e.target.querySelector('button');button.disabled=true;api('feedback',{kind:'suggestion',text:$('suggestion').value}).then(()=>{$('suggestion-status').textContent='Thanks — noted.';$('suggestion').value=''}).catch(err=>$('suggestion-status').textContent=err.message).finally(()=>button.disabled=false)}});
-document.querySelectorAll('dialog').forEach(d=>{d.addEventListener('close',()=>void resumeGame());d.addEventListener('click',e=>{if(e.target===d){const r=d.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)d.close()}})});
+document.addEventListener('submit',e=>{if(e.target.id==='suggestion-form'){e.preventDefault();const button=e.target.querySelector('button');button.disabled=true;api('feedback',{kind:'suggestion',text:$('suggestion').value}).then(()=>{$('suggestion-status').textContent='Thanks — noted.';$('suggestion').value=''}).catch(err=>$('suggestion-status').textContent=err.message).finally(()=>button.disabled=false)}
+if(e.target.id==='claim-form'){e.preventDefault();void claimUsertag($('claim-usertag').value.trim());}
+if(e.target.id==='recover-form'){e.preventDefault();void recoverAccount($('recover-usertag').value.trim(),$('recover-code').value.trim());}
+if(e.target.id==='friend-form'){e.preventDefault();const tag=$('friend-usertag').value.trim();if(!tag)return;const status=$('friend-status');status.hidden=true;api('friends/add',{usertag:tag}).then(()=>{$('friend-usertag').value='';renderFriends();}).catch(err=>{status.textContent=err.message;status.hidden=false;});}
+if(e.target.id==='h2h-join-form'){e.preventDefault();const code=$('h2h-join-code').value.trim().toUpperCase();const status=$('h2h-lobby-status');status.hidden=true;api('match/join',{code}).then(()=>renderH2hWaiting(code)).catch(err=>{status.textContent=err.message;status.hidden=false;});}
+});
+document.querySelectorAll('dialog').forEach(d=>{d.addEventListener('close',()=>{void resumeGame();if(d.id==='h2h-dialog'){stopH2hClock();h2h=null;}});d.addEventListener('click',e=>{if(e.target===d){const r=d.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)d.close()}})});
 $('export-history').addEventListener('click',()=>{const blob=new Blob([JSON.stringify(read('ok:history',{}),null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='puckit-history.json';a.click();URL.revokeObjectURL(url)});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('guide').open)closeGuide();if(e.key.toLowerCase()==='f'&&!['INPUT','TEXTAREA'].includes(document.activeElement?.tagName)&&!e.ctrlKey&&!e.metaKey){if(document.fullscreenElement)document.exitFullscreen?.();else $('game').requestFullscreen?.().catch(()=>{})}});
 function viewport(){const height=window.visualViewport?.height||innerHeight;document.documentElement.style.setProperty('--vh',height+'px')}viewport();window.visualViewport?.addEventListener('resize',viewport);window.addEventListener('resize',viewport);

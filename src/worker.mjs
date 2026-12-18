@@ -149,6 +149,22 @@ async function api(request, env, url) {
     if (!friendly) return fail('You are not friends with that usertag yet.', 403);
     return json({ usertag: target.usertag, stats: await statsForPlayer(env, target.player) });
   }
+  if (request.method === 'GET' && path === '/api/match/prompt') {
+    // Read-only: lets the client show the current round before answering it.
+    // /api/match/answer only ever echoes back the round it just scored.
+    const uid = userId(request), code = (url.searchParams.get('code') || '').toUpperCase();
+    if (!uid) return fail('Claim a usertag first.', 403);
+    const match = await env.DB.prepare('SELECT * FROM matches WHERE code=?').bind(code).first();
+    const mp = match && await env.DB.prepare('SELECT * FROM match_players WHERE code=? AND user_id=?').bind(code, uid).first();
+    if (!mp) return fail('You have not joined this match.', 404);
+    if (mp.completed_at) return json({ completed: true, score: mp.score });
+    if (!mp.started_at) return fail('Start the match first.', 409);
+    const elapsed = Date.now() - mp.started_at;
+    if (elapsed >= 180000) { await env.DB.prepare('UPDATE match_players SET completed_at=? WHERE code=? AND user_id=? AND completed_at IS NULL').bind(mp.started_at + 180000, code, uid).run(); return json({ completed: true, score: mp.score }); }
+    const puzzle = await puzzleFor(env, match.date);
+    const order = JSON.parse(mp.order_json), prompt = puzzle.prompts[order[mp.next_round]];
+    return json({ round: mp.next_round, promptText: prompt.text, sport: prompt.sport, timeLeftMs: Math.max(0, 180000 - elapsed) });
+  }
   if (request.method === 'GET' && path === '/api/match/state') {
     const uid = userId(request), code = (url.searchParams.get('code') || '').toUpperCase();
     if (!uid) return fail('Claim a usertag first.', 403);
@@ -158,6 +174,11 @@ async function api(request, env, url) {
     const me = players.find(p => p.user_id === uid);
     if (!me) return fail('You have not joined this match.', 403);
     const now = Date.now();
+    // A player who ran out the clock without submitting a last answer is finalized
+    // here, lazily, so the opponent sees "completed" without waiting on them.
+    const timedOut = players.filter(p => p.started_at && !p.completed_at && now - p.started_at >= 180000);
+    for (const p of timedOut) await env.DB.prepare('UPDATE match_players SET completed_at=? WHERE code=? AND user_id=? AND completed_at IS NULL').bind(p.started_at + 180000, code, p.user_id).run();
+    for (const p of timedOut) p.completed_at = p.started_at + 180000;
     return json({ code, date: match.date, players: players.map(p => ({ usertag: p.usertag, you: p.user_id === uid, round: p.next_round, score: p.score, started: !!p.started_at, completed: !!p.completed_at, timeLeftMs: p.started_at && !p.completed_at ? Math.max(0, 180000 - (now - p.started_at)) : null })) });
   }
   if (request.method !== 'POST') return fail('Unknown endpoint.', 404);
@@ -177,6 +198,106 @@ async function api(request, env, url) {
       run = mode === 'daily' ? await env.DB.prepare("SELECT * FROM runs WHERE player=? AND date=? AND mode='daily'").bind(id,date).first() : await ownRun(env,rid,id);
     }
     return json(await state(env, run), 200, { 'Set-Cookie': `ok_player=${id}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000${url.protocol === 'https:' ? '; Secure' : ''}` });
+  }
+  const secure = url.protocol === 'https:';
+  if (path === '/api/account/claim') {
+    if (userId(request)) return fail('This browser already has a usertag.', 409);
+    const tag = String(data.usertag || '').trim();
+    if (!usertagValid(tag)) return fail('Usertags are 3-20 letters, numbers or underscores.');
+    const taken = await env.DB.prepare('SELECT 1 FROM users WHERE usertag_lower=?').bind(tag.toLowerCase()).first();
+    if (taken) return fail('That usertag is already taken.', 409);
+    const pid = player || crypto.randomUUID();
+    const uid = crypto.randomUUID();
+    const recoveryCode = randomCode(5, 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789') + '-' + randomCode(5, 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789');
+    await env.DB.prepare('INSERT INTO users(id,usertag,usertag_lower,player,recovery_hash,created_at) VALUES(?,?,?,?,?,?)').bind(uid, tag, tag.toLowerCase(), pid, await sha256hex(recoveryCode), Date.now()).run();
+    return withCookies({ usertag: tag, recoveryCode }, 200, [cookie('ok_user', uid, secure), cookie('ok_player', pid, secure)]);
+  }
+  if (path === '/api/account/recover') {
+    const tag = String(data.usertag || '').trim().toLowerCase(), code = String(data.recoveryCode || '').trim().toUpperCase();
+    const user = tag && await env.DB.prepare('SELECT * FROM users WHERE usertag_lower=?').bind(tag).first();
+    if (!user || user.recovery_hash !== await sha256hex(code)) return fail('That usertag and recovery code do not match.', 403);
+    // Resync this device's player cookie to the account's original player id so
+    // existing and future game history merges under one identity.
+    return withCookies({ usertag: user.usertag }, 200, [cookie('ok_user', user.id, secure), cookie('ok_player', user.player, secure)]);
+  }
+  if (path === '/api/friends/add') {
+    const uid = userId(request);
+    if (!uid) return fail('Claim a usertag first.', 403);
+    const tag = String(data.usertag || '').trim().toLowerCase();
+    const target = await env.DB.prepare('SELECT id,usertag FROM users WHERE usertag_lower=?').bind(tag).first();
+    if (!target) return fail('No one has that usertag.', 404);
+    if (target.id === uid) return fail('You cannot friend yourself.');
+    const incoming = await env.DB.prepare("SELECT 1 FROM friends WHERE user_id=? AND friend_id=? AND status='pending'").bind(target.id, uid).first();
+    if (incoming) { await env.DB.prepare("UPDATE friends SET status='accepted' WHERE user_id=? AND friend_id=?").bind(target.id, uid).run(); return json({ ok: true, status: 'accepted' }); }
+    const existing = await env.DB.prepare('SELECT status FROM friends WHERE user_id=? AND friend_id=?').bind(uid, target.id).first();
+    if (existing) return fail(existing.status === 'accepted' ? 'You are already friends.' : 'Request already sent.', 409);
+    await env.DB.prepare('INSERT INTO friends(user_id,friend_id,status,created_at) VALUES(?,?,?,?)').bind(uid, target.id, 'pending', Date.now()).run();
+    return json({ ok: true, status: 'requested' });
+  }
+  if (path === '/api/friends/accept') {
+    const uid = userId(request);
+    if (!uid) return fail('Claim a usertag first.', 403);
+    const tag = String(data.usertag || '').trim().toLowerCase();
+    const target = await env.DB.prepare('SELECT id FROM users WHERE usertag_lower=?').bind(tag).first();
+    const row = target && await env.DB.prepare("SELECT 1 FROM friends WHERE user_id=? AND friend_id=? AND status='pending'").bind(target.id, uid).first();
+    if (!row) return fail('No pending request from that usertag.', 404);
+    await env.DB.prepare("UPDATE friends SET status='accepted' WHERE user_id=? AND friend_id=?").bind(target.id, uid).run();
+    return json({ ok: true });
+  }
+  if (path === '/api/match/create') {
+    const uid = userId(request);
+    if (!uid) return fail('Claim a usertag first.', 403);
+    let code; for (let i = 0; i < 6; i++) { const candidate = randomCode(4, 'ABCDEFGHJKLMNPQRSTUVWXYZ'); if (!await env.DB.prepare('SELECT 1 FROM matches WHERE code=?').bind(candidate).first()) { code = candidate; break; } }
+    if (!code) return fail('Could not generate a match code — try again.', 503);
+    const puzzle = await puzzleFor(env, date); await saveSample(env, puzzle);
+    const order = JSON.stringify([...puzzle.prompts.keys()].sort(() => Math.random() - 0.5));
+    await env.DB.batch([
+      env.DB.prepare('INSERT INTO matches(code,date,creator_id,created_at) VALUES(?,?,?,?)').bind(code, date, uid, Date.now()),
+      env.DB.prepare('INSERT INTO match_players(code,user_id,order_json,next_round,score) VALUES(?,?,?,0,0)').bind(code, uid, order),
+    ]);
+    return json({ code });
+  }
+  if (path === '/api/match/join') {
+    const uid = userId(request), code = String(data.code || '').trim().toUpperCase();
+    if (!uid) return fail('Claim a usertag first.', 403);
+    const match = await env.DB.prepare('SELECT * FROM matches WHERE code=?').bind(code).first();
+    if (!match) return fail('No match with that code.', 404);
+    const already = await env.DB.prepare('SELECT 1 FROM match_players WHERE code=? AND user_id=?').bind(code, uid).first();
+    if (already) return json({ code, ok: true });
+    const count = (await env.DB.prepare('SELECT COUNT(*) AS n FROM match_players WHERE code=?').bind(code).first()).n;
+    if (count >= 2) return fail('This match is already full.', 409);
+    const puzzle = await puzzleFor(env, match.date);
+    const order = JSON.stringify([...puzzle.prompts.keys()].sort(() => Math.random() - 0.5));
+    await env.DB.prepare('INSERT INTO match_players(code,user_id,order_json,next_round,score) VALUES(?,?,?,0,0)').bind(code, uid, order).run();
+    return json({ code, ok: true });
+  }
+  if (path === '/api/match/start') {
+    const uid = userId(request), code = String(data.code || '').trim().toUpperCase();
+    if (!uid) return fail('Claim a usertag first.', 403);
+    await env.DB.prepare('UPDATE match_players SET started_at=? WHERE code=? AND user_id=? AND started_at IS NULL').bind(Date.now(), code, uid).run();
+    return json({ ok: true });
+  }
+  if (path === '/api/match/answer') {
+    const uid = userId(request), code = String(data.code || '').trim().toUpperCase();
+    if (!uid) return fail('Claim a usertag first.', 403);
+    const match = await env.DB.prepare('SELECT * FROM matches WHERE code=?').bind(code).first();
+    const mp = match && await env.DB.prepare('SELECT * FROM match_players WHERE code=? AND user_id=?').bind(code, uid).first();
+    if (!mp) return fail('You have not joined this match.', 404);
+    if (!mp.started_at) return fail('Start the match first.', 409);
+    if (mp.completed_at) return fail('You already finished this match.', 409);
+    const elapsed = Date.now() - mp.started_at;
+    if (elapsed >= 180000) { await env.DB.prepare('UPDATE match_players SET completed_at=? WHERE code=? AND user_id=? AND completed_at IS NULL').bind(mp.started_at + 180000, code, uid).run(); return json({ timeUp: true, score: mp.score }); }
+    const puzzle = await puzzleFor(env, match.date);
+    const order = JSON.parse(mp.order_json), prompt = puzzle.prompts[order[mp.next_round]];
+    const raw = typeof data.answer === 'string' ? data.answer.trim().slice(0, 256) : '';
+    const result = raw ? matchAnswer(raw, prompt.answers) : null;
+    const score = result ? TIERS[result.tier].score : 0;
+    const nextRound = mp.next_round + 1, completedNow = nextRound >= 7;
+    await env.DB.batch([
+      env.DB.prepare('INSERT OR IGNORE INTO match_answers(code,user_id,round,raw_answer,answer,tier,score,created_at) VALUES(?,?,?,?,?,?,?,?)').bind(code, uid, mp.next_round, raw || null, result?.answer || null, result?.tier || null, score, Date.now()),
+      env.DB.prepare('UPDATE match_players SET next_round=?,score=score+?,completed_at=? WHERE code=? AND user_id=? AND next_round=?').bind(nextRound, score, completedNow ? Date.now() : null, code, uid, mp.next_round),
+    ]);
+    return json({ round: mp.next_round, promptText: prompt.text, answer: result?.answer || null, tier: result?.tier || null, score, nextRound, completed: completedNow, timeLeftMs: Math.max(0, 180000 - (Date.now() - mp.started_at)) });
   }
   if (path === '/api/pause') {
     const run = await ownRun(env,data.runId,player);
