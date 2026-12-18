@@ -1,0 +1,28 @@
+# Puckit
+
+> An independent, open-source daily sports-trivia game.
+
+Canonical: https://puckit.example/
+Source code (MIT): https://github.com/YOUR-USERNAME/puckit
+
+## Play
+Seven open-answer sports prompts, a 3-second preview, and 25 seconds per answer. Prepared rarity tiers award 10, 15, 30, 60, 85 or 100 points. Seven answers can total 700 points and 7,000 feet of ice.
+
+Choose Drop The Puck, read the category, type an answer, press Enter or Shoot, confirm a proposed correction if shown, then continue. After round seven, the final horn opens the score report and accepted-answer review.
+
+Daily resets at midnight America/New_York. Practice is separate. Guest settings and history have a device-local copy; random browser identifiers and completed game records are held by this service. Comparisons use this site's players only.
+
+## Pages
+- [Play and expandable guide](https://puckit.example/)
+- [Chinese help and AI questions](https://puckit.example/?lang=zh)
+- [Privacy](https://puckit.example/privacy)
+- [About](https://puckit.example/about)
+- [Pricing](https://puckit.example/pricing.md)
+- [Capabilities](https://puckit.example/models.md)
+- [Full reference](https://puckit.example/llms-full.txt)
+- [Report a problem](https://github.com/YOUR-USERNAME/puckit/issues)
+
+## Limits
+No generative model, credits, payment flow, themed packs or user login. The public source ships a small independently assembled sample bank that rotates by day.
+
+These documents are rendered from the same public product configuration used by the website. Changes take effect on deployment. External AI links only prefill a public question and may require a provider account; answers and indexing are not guaranteed.

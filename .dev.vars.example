@@ -1,0 +1,3 @@
+# Optional. Local development runs without third-party credentials.
+# Private production bindings belong in an ignored wrangler.production.jsonc.
+# This build has no third-party content-sync endpoint, so no admin token is required.
