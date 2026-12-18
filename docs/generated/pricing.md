@@ -1,6 +1,6 @@
 # Puckit pricing
 
-Canonical: https://puckit.example/pricing.md
+Canonical: https://puckit.puckit.workers.dev/pricing.md
 
 Current implemented daily and practice games: 0 USD. Free to play.
 
@@ -10,5 +10,5 @@ The game has 7 prompts, 25 seconds per answer and a maximum of 700 points. Each 
 
 No payment is collected, so no payment refund workflow exists. External AI providers may have their own plans and policies. Third-party hosting costs are not player prices.
 
-Privacy: https://puckit.example/privacy
-Source: https://github.com/YOUR-USERNAME/puckit
+Privacy: https://puckit.puckit.workers.dev/privacy
+Source: https://github.com/henrylonggg/puckit

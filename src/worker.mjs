@@ -9,6 +9,39 @@ const cache = new Map();
 const json = (data, status = 200, extra = {}) => Response.json(data, { status, headers: { 'Cache-Control': 'no-store', ...extra } });
 const fail = (message, status = 400) => json({ error: message }, status);
 const playerId = request => request.headers.get('Cookie')?.match(/(?:^|;\s*)ok_player=([a-f0-9-]{36})/)?.[1];
+const userId = request => request.headers.get('Cookie')?.match(/(?:^|;\s*)ok_user=([a-f0-9-]{36})/)?.[1];
+async function sha256hex(text) {
+  return [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))].map(x => x.toString(16).padStart(2, '0')).join('');
+}
+function cookie(name, value, secure) {
+  return `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000${secure ? '; Secure' : ''}`;
+}
+function withCookies(data, status, cookies) {
+  const h = new Headers({ 'Cache-Control': 'no-store', 'Content-Type': 'application/json' });
+  for (const c of cookies) h.append('Set-Cookie', c);
+  return new Response(JSON.stringify(data), { status, headers: h });
+}
+function randomCode(len, alphabet) {
+  return [...crypto.getRandomValues(new Uint8Array(len))].map(b => alphabet[b % alphabet.length]).join('');
+}
+const usertagValid = tag => /^[A-Za-z0-9_]{3,20}$/.test(tag || '');
+// Mirrors the client's own sportStats() aggregation (public/app.mjs) but reads from D1
+// so a friend's stats can be viewed from any device, not just the one that played them.
+async function statsForPlayer(env, player) {
+  const runs = (await env.DB.prepare('SELECT id,date,mode,puzzle_json FROM runs WHERE player=? AND completed=1').bind(player).all()).results;
+  const bySport = {};
+  for (const run of runs) {
+    const answers = (await env.DB.prepare('SELECT round,score FROM answers WHERE run_id=?').bind(run.id).all()).results;
+    const puzzle = run.mode === 'practice' && run.puzzle_json ? JSON.parse(run.puzzle_json) : await puzzleFor(env, run.date);
+    for (const a of answers) {
+      const sport = puzzle.prompts[a.round]?.sport || 'other';
+      bySport[sport] = bySport[sport] || { points: 0, rounds: 0 };
+      bySport[sport].points += a.score; bySport[sport].rounds += 1;
+    }
+  }
+  const sports = Object.entries(bySport).map(([sport, s]) => ({ sport, average: Math.round(s.points / s.rounds * 10) / 10, rounds: s.rounds })).sort((a, b) => b.average - a.average);
+  return { sports, games: runs.length };
+}
 function headers(response, additional = {}) {
   const h = new Headers(response.headers);
   for (const [k, v] of Object.entries({ 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'strict-origin-when-cross-origin', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()', 'X-Frame-Options': 'SAMEORIGIN', ...additional })) h.set(k, v);
@@ -58,8 +91,7 @@ async function ownRun(env, id, player) {
 }
 async function limit(env, request, player) {
   const window = Math.floor(Date.now() / 60000);
-  const raw = `${player || ''}|${request.headers.get('CF-Connecting-IP') || 'local'}|${window}`;
-  const key = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw)))].map(x => x.toString(16).padStart(2, '0')).join('');
+  const key = await sha256hex(`${player || ''}|${request.headers.get('CF-Connecting-IP') || 'local'}|${window}`);
   const count = await env.DB.prepare('INSERT INTO rate_limits(key,window,count) VALUES(?,?,1) ON CONFLICT(key,window) DO UPDATE SET count=count+1 RETURNING count').bind(key, window).first();
   if (count.count === 1) await env.DB.prepare('DELETE FROM rate_limits WHERE window<?').bind(window - 5).run();
   return count.count <= 100;
@@ -83,6 +115,50 @@ async function api(request, env, url) {
     const dist = Array.from({ length: 71 }, () => 0);
     others.forEach(p => dist[Math.min(70, Math.floor(p.score / 10))]++);
     return json({ prompts: puzzle.prompts.map(p => ({ ...p, answers: p.answers.map(a => ({ ...a, score: TIERS[a.tier].score })).sort((a,b) => b.score - a.score || a.answer.localeCompare(b.answer)) })), population: others.length, betterThan: others.length >= 5 ? Math.round(others.filter(p => p.score < own.score).length / others.length * 100) : null, dist });
+  }
+  if (request.method === 'GET' && path === '/api/account/me') {
+    const uid = userId(request);
+    const user = uid && await env.DB.prepare('SELECT usertag,player FROM users WHERE id=?').bind(uid).first();
+    if (!user) return json({ user: null });
+    return json({ user: { usertag: user.usertag, stats: await statsForPlayer(env, user.player) } });
+  }
+  if (request.method === 'GET' && path === '/api/friends/list') {
+    const uid = userId(request);
+    if (!uid) return fail('Claim a usertag first.', 403);
+    // Collapse each pair to one row from "my" point of view (the other person's usertag + combined status).
+    const mine = (await env.DB.prepare('SELECT friend_id AS otherId,status FROM friends WHERE user_id=?').bind(uid).all()).results;
+    const theirs = (await env.DB.prepare('SELECT user_id AS otherId,status FROM friends WHERE friend_id=?').bind(uid).all()).results;
+    const ids = [...new Set([...mine.map(r=>r.otherId), ...theirs.map(r=>r.otherId)])];
+    const friends = [];
+    for (const otherId of ids) {
+      const outgoing = mine.find(r => r.otherId === otherId);
+      const incoming = theirs.find(r => r.otherId === otherId);
+      const status = outgoing?.status === 'accepted' || incoming?.status === 'accepted' ? 'accepted' : (outgoing ? 'requested' : 'incoming');
+      const other = await env.DB.prepare('SELECT usertag FROM users WHERE id=?').bind(otherId).first();
+      if (other) friends.push({ usertag: other.usertag, status });
+    }
+    return json({ friends });
+  }
+  if (request.method === 'GET' && path === '/api/friends/stats') {
+    const uid = userId(request);
+    if (!uid) return fail('Claim a usertag first.', 403);
+    const tag = (url.searchParams.get('usertag') || '').toLowerCase();
+    const target = await env.DB.prepare('SELECT id,usertag,player FROM users WHERE usertag_lower=?').bind(tag).first();
+    if (!target) return fail('No one has that usertag.', 404);
+    const friendly = await env.DB.prepare("SELECT 1 FROM friends WHERE status='accepted' AND ((user_id=? AND friend_id=?) OR (user_id=? AND friend_id=?))").bind(uid,target.id,target.id,uid).first();
+    if (!friendly) return fail('You are not friends with that usertag yet.', 403);
+    return json({ usertag: target.usertag, stats: await statsForPlayer(env, target.player) });
+  }
+  if (request.method === 'GET' && path === '/api/match/state') {
+    const uid = userId(request), code = (url.searchParams.get('code') || '').toUpperCase();
+    if (!uid) return fail('Claim a usertag first.', 403);
+    const match = await env.DB.prepare('SELECT * FROM matches WHERE code=?').bind(code).first();
+    if (!match) return fail('No match with that code.', 404);
+    const players = (await env.DB.prepare('SELECT mp.*,u.usertag FROM match_players mp JOIN users u ON u.id=mp.user_id WHERE mp.code=?').bind(code).all()).results;
+    const me = players.find(p => p.user_id === uid);
+    if (!me) return fail('You have not joined this match.', 403);
+    const now = Date.now();
+    return json({ code, date: match.date, players: players.map(p => ({ usertag: p.usertag, you: p.user_id === uid, round: p.next_round, score: p.score, started: !!p.started_at, completed: !!p.completed_at, timeLeftMs: p.started_at && !p.completed_at ? Math.max(0, 180000 - (now - p.started_at)) : null })) });
   }
   if (request.method !== 'POST') return fail('Unknown endpoint.', 404);
   if (request.headers.get('Origin') && request.headers.get('Origin') !== url.origin) return fail('Cross-origin requests are not accepted.', 403);
