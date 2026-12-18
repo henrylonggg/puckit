@@ -1,7 +1,8 @@
 import { SITE } from './config.mjs';
 import { documents } from './docs.mjs';
 import { homePage, infoPage } from './html.mjs';
-import { sampleForDay } from './demo.mjs';
+import { sampleForDay, POOL } from './demo.mjs';
+import { aiPrompt, aiGrade } from './ai.mjs';
 import { TIERS, normalize, matchAnswer, etDate, resetAt, ROUND_MS, PREVIEW_MS } from '../public/rules.mjs';
 
 const cache = new Map();
@@ -27,12 +28,28 @@ async function puzzleFor(env, date) {
 async function saveSample(env, puzzle) {
   if (puzzle.sample) await env.DB.prepare('INSERT OR IGNORE INTO puzzles(date,day_number,source,content) VALUES(?,?,?,?)').bind(puzzle.date, puzzle.dayNumber, puzzle.source, JSON.stringify(puzzle)).run();
 }
+// Unlimited mode: a fresh 7-round puzzle generated per run, not shared across players.
+// Each round tries Workers AI first and falls back to the static pool if AI is
+// unavailable or a generation fails, so the mode still works without the AI binding.
+async function buildAiPuzzle(env, date, dayNumber) {
+  const prompts = [];
+  for (let i = 0; i < 7; i++) {
+    const generated = await aiPrompt(env).catch(() => null);
+    if (generated) prompts.push({ id: 'p' + (i + 1), text: generated.text, sport: generated.sport, ai: true });
+    else { const pick = POOL[Math.floor(Math.random() * POOL.length)]; prompts.push({ id: 'p' + (i + 1), text: pick.text, sport: pick.sport, answers: pick.answers }); }
+  }
+  return { date, dayNumber, source: prompts.some(p => p.ai) ? 'Live AI-generated (Cloudflare Workers AI)' : 'Puckit sample bank', ai: true, prompts };
+}
+async function puzzleForRun(env, run) {
+  if (run.mode === 'practice' && run.puzzle_json) return JSON.parse(run.puzzle_json);
+  return puzzleFor(env, run.date);
+}
 function promptDTO(puzzle) {
   return { date: puzzle.date, dayNumber: puzzle.dayNumber, sample: !!puzzle.sample, source: puzzle.source, resetsAt: resetAt(puzzle.date), prompts: puzzle.prompts.map(({ id, text, sport }) => ({ id, text, sport })) };
 }
 async function state(env, run) {
   const results = (await env.DB.prepare('SELECT round,raw_answer AS rawAnswer,answer,tier,score FROM answers WHERE run_id=? ORDER BY round').bind(run.id).all()).results;
-  const puzzle = await puzzleFor(env, run.date);
+  const puzzle = await puzzleForRun(env, run);
   return { ...promptDTO(puzzle), runId: run.id, mode: run.mode, round: run.next_round, roundStart: run.round_start, pausedAt: run.paused_at || null, serverNow: Date.now(), completed: !!run.completed, results, score: results.reduce((s, r) => s + r.score, 0) };
 }
 async function ownRun(env, id, player) {
@@ -58,7 +75,8 @@ async function api(request, env, url) {
   if (request.method === 'GET' && path === '/api/review') {
     const run = await ownRun(env, url.searchParams.get('run'), player);
     if (!run?.completed) return fail('Finish your game before opening the answer sheet.', 403);
-    const puzzle = await puzzleFor(env, run.date);
+    const puzzle = await puzzleForRun(env, run);
+    if (puzzle.ai) return json({ ai: true, prompts: puzzle.prompts.map(p => ({ id: p.id, text: p.text })), population: 0, betterThan: null, dist: Array.from({ length: 71 }, () => 0) });
     const population = (await env.DB.prepare("SELECT r.id,SUM(a.score) AS score FROM runs r JOIN answers a ON a.run_id=r.id WHERE r.date=? AND r.mode='daily' AND r.completed=1 GROUP BY r.id").bind(run.date).all()).results;
     const own = await state(env, run);
     const others = population.filter(p => p.id !== run.id);
@@ -74,11 +92,12 @@ async function api(request, env, url) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return fail('Invalid request.');
   if (path === '/api/start') {
     const id = player || crypto.randomUUID(), mode = data.practice === true ? 'practice' : 'daily';
-    const puzzle = await puzzleFor(env, date); await saveSample(env, puzzle);
     let run = mode === 'daily' ? await env.DB.prepare("SELECT * FROM runs WHERE player=? AND date=? AND mode='daily'").bind(id, date).first() : null;
+    if (mode === 'daily') { const puzzle = await puzzleFor(env, date); await saveSample(env, puzzle); }
     if (!run) {
       const rid = crypto.randomUUID();
-      await env.DB.prepare('INSERT OR IGNORE INTO runs(id,player,date,mode,round_start,created_at) VALUES(?,?,?,?,?,?)').bind(rid, id, date, mode, Date.now() + PREVIEW_MS, Date.now()).run();
+      const puzzleJson = mode === 'practice' ? JSON.stringify(await buildAiPuzzle(env, date, dayNumberFor(date))) : null;
+      await env.DB.prepare('INSERT OR IGNORE INTO runs(id,player,date,mode,round_start,created_at,puzzle_json) VALUES(?,?,?,?,?,?,?)').bind(rid, id, date, mode, Date.now() + PREVIEW_MS, Date.now(), puzzleJson).run();
       run = mode === 'daily' ? await env.DB.prepare("SELECT * FROM runs WHERE player=? AND date=? AND mode='daily'").bind(id,date).first() : await ownRun(env,rid,id);
     }
     return json(await state(env, run), 200, { 'Set-Cookie': `ok_player=${id}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000${url.protocol === 'https:' ? '; Secure' : ''}` });
@@ -106,13 +125,17 @@ async function api(request, env, url) {
     if (run.paused_at) return fail('Close the menu to resume your game.',409);
     if (run.completed || run.round_start === null || data.round !== run.next_round) return json({ state: await state(env, run), alreadyScored: true });
     if (Date.now() < run.round_start && env.LOCAL_DEVELOPMENT !== 'true') return fail('The answer window has not opened yet.',409);
-    const puzzle = await puzzleFor(env,run.date), prompt = puzzle.prompts[run.next_round];
+    const puzzle = await puzzleForRun(env,run), prompt = puzzle.prompts[run.next_round];
     const raw = typeof data.answer === 'string' ? data.answer.trim().slice(0,256) : '';
     const late = Date.now() > run.round_start + ROUND_MS;
     // A small network grace period applies only to the client's timed submission.
     // A late manual request cannot revive an expired answer window.
     const timely = !late || (data.timeout === true && Date.now() <= run.round_start + ROUND_MS + 1500);
-    const match = raw && timely ? matchAnswer(raw,prompt.answers) : null;
+    let match = null;
+    if (raw && timely) {
+      if (prompt.ai) { const graded = await aiGrade(env, prompt.text, raw).catch(() => null); match = graded ? { answer: graded.answer, tier: graded.tier, correction: false, quip: graded.correction ? `corrected: “${raw}” → “${graded.answer}”` : null } : null; }
+      else match = matchAnswer(raw,prompt.answers);
+    }
     if (!match && raw && !late && !data.timeout) return json({ rejected: true, message: `“${raw}”: no echo. try again` });
     if (match?.correction && data.confirm !== true && !late && !data.timeout && data.previewCorrection !== false) return json({ correction: match.answer, original: raw });
     const result = { round: run.next_round, rawAnswer: raw || null, answer: match?.answer || null, tier: match?.tier || null, score: match ? TIERS[match.tier].score : 0, quip: match?.quip || null, promptText: prompt.text };

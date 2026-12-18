@@ -43,7 +43,7 @@ The homepage includes a native, accessible expandable guide with over 1,500 Engl
 ## Deploy your own copy
 
 1. Run `npx wrangler login` in your own Cloudflare account.
-2. Create resources: `npx wrangler d1 create YOUR_DATABASE` and `npx wrangler r2 bucket create YOUR_BUCKET`.
+2. Create resources: `npx wrangler d1 create YOUR_DATABASE` and `npx wrangler r2 bucket create YOUR_BUCKET`. Workers AI (used for Unlimited mode's live-generated prompts) needs no separate signup — the `ai` binding in `wrangler.jsonc` is enough, billed to the same account. Unlimited mode falls back to the static sample bank automatically if Workers AI isn't available.
 3. Copy `wrangler.jsonc` to the ignored `wrangler.production.jsonc`. Set a unique Worker name, your database ID/name, bucket name, account ID, and `SITE_URL`. Set `LOCAL_DEVELOPMENT=false`.
 4. Add your custom domain, or a zone route such as `example.com/*` when that host already has proxied DNS records. Set `workers_dev` as desired.
 5. Update `src/config.mjs` (name, origin, repository URL) and public brand/guide copy for your own domain.
