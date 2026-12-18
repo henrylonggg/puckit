@@ -19,7 +19,7 @@ npm run dev
 
 Open `http://localhost:3051`. Wrangler runs a local Worker, SQLite-backed D1, and local R2 emulation. Their data stays in the ignored `.wrangler/` folder. The zero database identifier in `wrangler.jsonc` is deliberately a placeholder; local development works with it.
 
-The bundled sample bank ships three independent sets of seven prompts that rotate by day number, so the included content doesn't repeat every single day out of the box. It is small and clearly labeled as a sample — add your own question sets in `src/demo.mjs` to grow it.
+The bundled sample bank is a pool of independently assembled prompts in `src/demo.mjs`, including a few "name any player who was ever on this roster" prompts with dozens of tiered answers each. Each day draws a seeded-random set of seven prompts from the pool (deterministic per day, so every player sees the same puzzle), which avoids the obvious short repeat cycle of a small rotation. Add more prompts to the `POOL` array to grow it further — see the note at the top of that file on why this content is hand-verified rather than generated live by an AI model.
 
 ## Architecture
 

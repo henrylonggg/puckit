@@ -1,17 +1,17 @@
 export const TIERS = {
-  plankton: { name: 'Pee Wee', score: 10, emoji: '🏒', color: '#8fa3c4', blurb: 'The first thing every rink rat blurts out.' },
-  tooclever: { name: 'Beer League Hero', score: 15, emoji: '🤡', color: '#ff9f43', blurb: 'The "obscure" pick every weekend warrior tries.' },
-  schooler: { name: 'Varsity', score: 30, emoji: '⛸️', color: '#4de3ff', blurb: 'Solid — makes the roster.' },
-  rare: { name: 'All-Star', score: 60, emoji: '🥅', color: '#ff3b3b', blurb: 'An uncommon answer. Nice snipe.' },
-  deepcut: { name: 'Hall of Fame', score: 85, emoji: '🪖', color: '#9d7bff', blurb: 'True obscurity. Few go this deep.' },
-  krillion: { name: 'Original Six', score: 100, emoji: '🏆', color: '#ffd166', blurb: 'The designated gem. Top shelf, no biscuit.' },
+  plankton: { name: 'Common', score: 10, emoji: '🏒', color: '#8fa3c4', blurb: 'The first thing every rink rat blurts out.' },
+  tooclever: { name: 'Uncommon', score: 15, emoji: '🤡', color: '#ff9f43', blurb: 'The "obscure" pick every weekend warrior tries.' },
+  schooler: { name: 'Rare', score: 30, emoji: '⛸️', color: '#4de3ff', blurb: 'Solid — makes the roster.' },
+  rare: { name: 'Epic', score: 60, emoji: '🥅', color: '#ff3b3b', blurb: 'An uncommon answer. Nice snipe.' },
+  deepcut: { name: 'Legendary', score: 85, emoji: '🪖', color: '#9d7bff', blurb: 'True obscurity. Few go this deep.' },
+  krillion: { name: 'Champion', score: 100, emoji: '🏆', color: '#ffd166', blurb: 'The designated gem. Top shelf, no biscuit.' },
 };
 export const BANDS = [
-  { min: 0, max: 150, tier: 'plankton', name: 'Pee Wee', text: 'Plenty of ice left to cover.' },
-  { min: 151, max: 250, tier: 'schooler', name: 'Varsity', text: 'Skating with the roster.' },
-  { min: 251, max: 350, tier: 'rare', name: 'All-Star', text: 'Top of the lineup. Nice.' },
-  { min: 351, max: 449, tier: 'deepcut', name: 'Hall of Fame', text: 'Seriously deep cut. Hockey-nerd status.' },
-  { min: 450, max: 700, tier: 'krillion', name: 'Original Six', text: 'Rafters material. Absurd.' },
+  { min: 0, max: 150, tier: 'plankton', name: 'Common', text: 'Plenty of ice left to cover.' },
+  { min: 151, max: 250, tier: 'schooler', name: 'Rare', text: 'Skating with the roster.' },
+  { min: 251, max: 350, tier: 'rare', name: 'Epic', text: 'Top of the lineup. Nice.' },
+  { min: 351, max: 449, tier: 'deepcut', name: 'Legendary', text: 'Seriously deep cut. Hockey-nerd status.' },
+  { min: 450, max: 700, tier: 'krillion', name: 'Champion', text: 'Rafters material. Absurd.' },
 ];
 export const ROUND_MS = 25000;
 export const PREVIEW_MS = 3000;

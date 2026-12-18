@@ -1,8 +1,8 @@
 {
   "name": "Puckit",
-  "words": 2514,
+  "words": 2535,
   "puckit": 105,
-  "density": 4.176610978520286,
+  "density": 4.142011834319527,
   "documents": [
     "/llms.txt",
     "/pricing.md",

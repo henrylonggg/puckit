@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import worker, { dayNumberFor } from '../src/worker.mjs';
-import { DEMO, sampleForDay } from '../src/demo.mjs';
+import { DEMO, sampleForDay, POOL } from '../src/demo.mjs';
 import { SITE } from '../src/config.mjs';
 import { documents, aiLinks } from '../src/docs.mjs';
 import { etDate, resetAt, normalize, matchAnswer, TIERS } from '../public/rules.mjs';
@@ -36,16 +36,18 @@ test('New York reset follows DST rather than device midnight',()=>{
 });
 test('answer matching normalizes accents, uses known aliases and avoids short fuzzy guesses',()=>{
   assert.equal(normalize('São Paulo FC'),'saopaulofc');
-  assert.equal(matchAnswer('brady',DEMO.prompts[0].answers).answer,'Tom Brady');
-  assert.equal(matchAnswer('Mahomess',DEMO.prompts[0].answers).correction,true);
-  assert.equal(matchAnswer('xyz',DEMO.prompts[0].answers),null);
-  assert.equal(matchAnswer('zzzzzzzzzz',DEMO.prompts[0].answers),null);
+  const qbAnswers=POOL.find(p=>p.text.includes('quarterback who has won the Super Bowl')).answers;
+  assert.equal(matchAnswer('brady',qbAnswers).answer,'Tom Brady');
+  assert.equal(matchAnswer('Mahomess',qbAnswers).correction,true);
+  assert.equal(matchAnswer('xyz',qbAnswers),null);
+  assert.equal(matchAnswer('zzzzzzzzzz',qbAnswers),null);
 });
-test('the sample bank rotates between independent daily sets',()=>{
+test('the sample bank draws a seeded-random, deterministic set of prompts per day',()=>{
   assert.equal(sampleForDay(1).prompts.length,7);
-  assert.deepEqual(sampleForDay(1).prompts,sampleForDay(4).prompts);
-  assert.notDeepEqual(sampleForDay(1).prompts,sampleForDay(2).prompts);
-  for(const day of [1,2,3])for(const prompt of sampleForDay(day).prompts)assert.ok(prompt.answers.some(a=>a.tier==='krillion'));
+  assert.deepEqual(sampleForDay(1).prompts,sampleForDay(1).prompts);
+  assert.deepEqual(sampleForDay(1).prompts.map(p=>p.id),['p1','p2','p3','p4','p5','p6','p7']);
+  assert.notDeepEqual(sampleForDay(1).prompts.map(p=>p.text),sampleForDay(2).prompts.map(p=>p.text));
+  for(const day of [1,2,3,4,5])for(const prompt of sampleForDay(day).prompts)assert.ok(prompt.answers.some(a=>a.tier==='krillion'));
 });
 test('seven rounds are scored on server; retries cannot duplicate points; other browsers cannot read the run',async()=>{
   const s=service();let{body:game}=await s.call('/api/start',{});const id=game.runId;
